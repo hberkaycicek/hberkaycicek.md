@@ -1,30 +1,36 @@
-ham = pd.read_excel(DOSYA)
-ham = ham[ham.BASVURU_ADEDI >= 1000].reset_index(drop=True)            # son iki ay (202610–11) henüz dolmadı
-d = pd.DataFrame({
-    "DONEM": ham.DONEM, "AY": pd.to_datetime(ham.DONEM.astype(str), format="%Y%m").dt.to_period("M"),
-    "Y": ham.KK_TAKIP_90_12_TUTARSAL, **{k: ham[f"KK_TAKIP_{k}_TUTARSAL"] for k in ONCUL},
-    "KKB": ham.KKB_SKOR_O0120, "MM": ham.MM_SKOR, "PD": ham.KALIBRE_PD_AGIRLIKLI,
-    "LIMIT": ham.TOPLAM_ONAYLANAN_LIMIT_USD / ham.BASVURU_ADEDI,
-    "LIMIT_USD": ham.TOPLAM_ONAYLANAN_LIMIT_USD.astype(float), "BASVURU": ham.BASVURU_ADEDI})
+## 2. 12M90 tarihçesi ve öncüller
+Eksen başvuru çeyreğidir; her kohort sonraki 12 ayın ekonomisini yaşar. Kart faizi, TCMB'nin açıkladığı aylık azami kart faizidir (değiştiği aylar elle girildi).
 
-for k, ay in [("Y", 12)] + [(k, int(k[-1])) for k in ONCUL]:           # penceresi dolmamış değerler boş bırakılır
-    d.loc[(d.AY + ay >= BILGI).to_numpy(), k] = np.nan
+FAIZ = {"2021-01": 1.79, "2021-02": 1.89, "2021-05": 1.98, "2021-12": 1.80, "2022-09": 1.73, "2022-10": 1.63, "2022-11": 1.50, "2022-12": 1.36,
+        "2023-07": 1.91, "2023-08": 2.13, "2023-09": 2.81, "2023-10": 3.26, "2023-11": 3.66, "2024-04": 4.25, "2025-08": 4.00}
+OLAY = [("2021-09", "2021-09", "Covid esnekliği biter"), ("2021-12", "2021-12", "Kur krizi"), ("2023-06", "2024-03", "Faiz %8,5 → %50"),
+        ("2024-09", "2024-09", "Borç yapılandırma"), ("2025-07", "2025-07", "")]
 
-d["TREND"] = np.arange(len(d), dtype=float)
-d["SIN"], d["COS"] = np.sin(2 * np.pi * d.AY.dt.month / 12), np.cos(2 * np.pi * d.AY.dt.month / 12)
-for k in HAM:                                                          # önceki 3 / 6 kohortun limit ağırlıklı ortalaması
-    w = d.LIMIT_USD.where(d[k].notna())
-    for n in (3, 6):
-        d[f"{k}_ORT{n}"] = (d[k] * w).shift(1).rolling(n).sum() / w.shift(1).rolling(n).sum()
+q = d.assign(Q=d.AY.dt.asfreq("Q")).groupby("Q").agg(Y=("Y", "mean"), BASVURU=("BASVURU", "mean")).dropna()
+aylar = pd.period_range("2021-01", "2025-12", freq="M")
+faiz = pd.Series(FAIZ.values(), index=pd.PeriodIndex(list(FAIZ), freq="M")).reindex(aylar).ffill()
+xm = lambda ay: ((pd.Period(ay, "M") - aylar[0]).n - 1) / 3                          # ay → çeyrek ekseni
 
-N_GEL, N_EGT, N_OLGUN = int((d.DONEM <= GEL_SON).sum()), int((d.DONEM <= OOT_SON).sum()), int(d.Y.notna().sum())
-VAL, OOT = range(N_GEL - N_FOLD * N_TEST, N_GEL), range(N_GEL, N_EGT)
-YENI, TAHMIN = range(N_EGT, N_OLGUN), range(N_OLGUN, len(d))
-y = d.Y.to_numpy()
-donem = lambda K: f"{d.AY[K[0]]} – {d.AY[K[-1]]}"
+fig, ax = plt.subplots(3, 1, figsize=(11, 6.2), sharex=True, height_ratios=[3, 1, 1])
+ax[0].bar_label(ax[0].bar(range(len(q)), q.Y * 100, color=MAVI, width=0.8), [tr(v) for v in q.Y * 100], fontsize=7.5, padding=2)
+ax[1].plot(range(len(q)), q.BASVURU / 1e3, color=MUREKKEP, lw=2)
+ax[2].step([xm(a) for a in aylar], faiz, where="post", color=MUREKKEP, lw=2)
+for bas, son, ad in OLAY:
+    for a in ax:
+        a.axvspan(xm(bas) - 0.15, xm(son) + 0.15, color=TURUNCU, alpha=0.15, lw=0)
+    ax[0].text((xm(bas) + xm(son)) / 2, 2.55 if ad == "Kur krizi" else 2.75, ad, ha="center", fontsize=8, color="#666666")
+for i in (0, int(q.BASVURU.argmax()), len(q) - 1):                                    # başvuruda ilk, zirve ve son değer
+    ax[1].annotate(tr(q.BASVURU.iloc[i] / 1e3, 0), (i, q.BASVURU.iloc[i] / 1e3), xytext=(0, 5), textcoords="offset points", ha="center", fontsize=8)
+for ay in (faiz.idxmin(), faiz.idxmax()):                                             # kart faizinde dip ve zirve
+    ax[2].annotate(tr(faiz[ay]), (xm(ay), faiz[ay]), xytext=(4, 5), textcoords="offset points", fontsize=8)
+for a, ad in zip(ax, ["12M90 (%)", "Başvuru (bin / ay)", "Kart faizi (aylık %)"]):
+    a.set_ylabel(ad)
+ax[0].set_ylim(0, 2.9); ax[1].set_ylim(0, 300); ax[2].set_ylim(1, 5)
+ax[0].set_title("12M90 çeyreklik ortalama: hızlı büyüme ve faiz artışıyla zirve", loc="left")
+ax[2].set_xticks(range(len(q)), [f"{p.year}\nÇ{p.quarter}" if p.quarter == 1 else f"Ç{p.quarter}" for p in q.index])
+plt.tight_layout(); plt.show()
 
-tablo(pd.DataFrame([
-    ("Hedef", "KK_TAKIP_90_12_TUTARSAL: ilk 12 ayda 90+ güne düşen limit payı"),
-    ("Aday girdiler", f"{len(ONCUL)} öncül + {len(BASVURU)} başvuru anı + {2 * len(HAM)} geçmiş ortalama + 3 takvim = {3 * len(HAM) + 3} kolon"),
-    ("Kohortlar", f"{donem(range(len(d)))} ({len(d)})"), ("Olgun (hedef belli)", N_OLGUN),
-    ("Tahmin edilecek", len(TAHMIN)), ("Bilgi ayı", str(BILGI))], columns=["", "Değer"]).set_index(""))
+ol = d.iloc[:N_OLGUN]
+yil = ol.groupby(ol.AY.dt.year).agg(**{"Ort. 12M90 (%)": ("Y", lambda s: s.mean() * 100), "Başvuru (bin / ay)": ("BASVURU", lambda s: s.mean() / 1e3),
+                                       "Ort. KKB": ("KKB", "mean"), "Kohort": ("Y", "size")}).rename_axis("Yıl")
+tablo(yil, f={"Başvuru (bin / ay)": lambda v: tr(v, 0), "Ort. KKB": lambda v: tr(v, 0)})
