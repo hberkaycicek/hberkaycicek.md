@@ -1,36 +1,21 @@
-## 2. 12M90 tarihçesi ve öncüller
-Eksen başvuru çeyreğidir; her kohort sonraki 12 ayın ekonomisini yaşar. Kart faizi, TCMB'nin açıkladığı aylık azami kart faizidir (değiştiği aylar elle girildi).
+EDA = {"20_2": ("20_2 (%)", 100), "30_2": ("30_2 (%)", 100), "30_3": ("30_3 (%)", 100), "60_4": ("60_4 (%)", 100),
+       "KKB": ("KKB skoru", 1), "MM": ("MM skoru (%)", 100), "PD": ("Kalibre PD (%)", 100), "LIMIT": ("Ortalama limit ($)", 1)}
+kor = ol[list(EDA)].corrwith(ol.Y)                                                    # aylık, 59 olgun kohort
+c = d.groupby(d.AY.dt.asfreq("Q"))[["Y"] + list(EDA)].agg(lambda s: s.mean() if s.notna().sum() >= 2 else np.nan)
+z = (c - c.mean()) / c.std()                                                          # tek eksen için standartlaştırılmış
 
-FAIZ = {"2021-01": 1.79, "2021-02": 1.89, "2021-05": 1.98, "2021-12": 1.80, "2022-09": 1.73, "2022-10": 1.63, "2022-11": 1.50, "2022-12": 1.36,
-        "2023-07": 1.91, "2023-08": 2.13, "2023-09": 2.81, "2023-10": 3.26, "2023-11": 3.66, "2024-04": 4.25, "2025-08": 4.00}
-OLAY = [("2021-09", "2021-09", "Covid esnekliği biter"), ("2021-12", "2021-12", "Kur krizi"), ("2023-06", "2024-03", "Faiz %8,5 → %50"),
-        ("2024-09", "2024-09", "Borç yapılandırma"), ("2025-07", "2025-07", "")]
-
-q = d.assign(Q=d.AY.dt.asfreq("Q")).groupby("Q").agg(Y=("Y", "mean"), BASVURU=("BASVURU", "mean")).dropna()
-aylar = pd.period_range("2021-01", "2025-12", freq="M")
-faiz = pd.Series(FAIZ.values(), index=pd.PeriodIndex(list(FAIZ), freq="M")).reindex(aylar).ffill()
-xm = lambda ay: ((pd.Period(ay, "M") - aylar[0]).n - 1) / 3                          # ay → çeyrek ekseni
-
-fig, ax = plt.subplots(3, 1, figsize=(11, 6.2), sharex=True, height_ratios=[3, 1, 1])
-ax[0].bar_label(ax[0].bar(range(len(q)), q.Y * 100, color=MAVI, width=0.8), [tr(v) for v in q.Y * 100], fontsize=7.5, padding=2)
-ax[1].plot(range(len(q)), q.BASVURU / 1e3, color=MUREKKEP, lw=2)
-ax[2].step([xm(a) for a in aylar], faiz, where="post", color=MUREKKEP, lw=2)
-for bas, son, ad in OLAY:
-    for a in ax:
-        a.axvspan(xm(bas) - 0.15, xm(son) + 0.15, color=TURUNCU, alpha=0.15, lw=0)
-    ax[0].text((xm(bas) + xm(son)) / 2, 2.55 if ad == "Kur krizi" else 2.75, ad, ha="center", fontsize=8, color="#666666")
-for i in (0, int(q.BASVURU.argmax()), len(q) - 1):                                    # başvuruda ilk, zirve ve son değer
-    ax[1].annotate(tr(q.BASVURU.iloc[i] / 1e3, 0), (i, q.BASVURU.iloc[i] / 1e3), xytext=(0, 5), textcoords="offset points", ha="center", fontsize=8)
-for ay in (faiz.idxmin(), faiz.idxmax()):                                             # kart faizinde dip ve zirve
-    ax[2].annotate(tr(faiz[ay]), (xm(ay), faiz[ay]), xytext=(4, 5), textcoords="offset points", fontsize=8)
-for a, ad in zip(ax, ["12M90 (%)", "Başvuru (bin / ay)", "Kart faizi (aylık %)"]):
-    a.set_ylabel(ad)
-ax[0].set_ylim(0, 2.9); ax[1].set_ylim(0, 300); ax[2].set_ylim(1, 5)
-ax[0].set_title("12M90 çeyreklik ortalama: hızlı büyüme ve faiz artışıyla zirve", loc="left")
-ax[2].set_xticks(range(len(q)), [f"{p.year}\nÇ{p.quarter}" if p.quarter == 1 else f"Ç{p.quarter}" for p in q.index])
+fig, ax = plt.subplots(2, 4, figsize=(13, 5), sharex=True, sharey=True)
+for a, k in zip(ax.ravel(), EDA):
+    a.plot(range(len(z)), z.Y, color=GRI, lw=2, label="12M90")
+    a.plot(range(len(z)), z[k], color=MAVI if k in ONCUL else TURUNCU, lw=2, label="Metrik")
+    a.set_title(f"{EDA[k][0]} · kor. {tr(kor[k]).replace('-', '−') if kor[k] < 0 else '+' + tr(kor[k])}", loc="left")
+    a.set_xticks(range(0, len(z), 4), [p.year for p in z.index[::4]])
+ax[0, 0].legend(fontsize=8); fig.supylabel("Standartlaştırılmış seviye (z)", fontsize=9)
+fig.suptitle("Öncüller 12M90 ile birlikte hareket ediyor (çeyreklik ortalama; mavi = gecikme öncülü, turuncu = başvuru anı metriği)", x=0.01, ha="left", fontsize=10)
 plt.tight_layout(); plt.show()
 
-ol = d.iloc[:N_OLGUN]
-yil = ol.groupby(ol.AY.dt.year).agg(**{"Ort. 12M90 (%)": ("Y", lambda s: s.mean() * 100), "Başvuru (bin / ay)": ("BASVURU", lambda s: s.mean() / 1e3),
-                                       "Ort. KKB": ("KKB", "mean"), "Kohort": ("Y", "size")}).rename_axis("Yıl")
-tablo(yil, f={"Başvuru (bin / ay)": lambda v: tr(v, 0), "Ort. KKB": lambda v: tr(v, 0)})
+son = {k: c[k].last_valid_index() for k in EDA}
+tablo(pd.DataFrame({"Metrik": [EDA[k][0] for k in EDA], "12M90 ile korelasyon": kor.values,
+                    "2021-Ç1": [c[k].iloc[0] * EDA[k][1] for k in EDA], "Son çeyrek": [f"{son[k].year}-Ç{son[k].quarter}" for k in EDA],
+                    "Son değer": [c.loc[son[k], k] * EDA[k][1] for k in EDA],
+                    "Önceki zirve": [c[k][:son[k]].iloc[:-1].max() * EDA[k][1] for k in EDA]}).set_index("Metrik"))
