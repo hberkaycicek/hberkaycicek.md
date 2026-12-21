@@ -1,21 +1,33 @@
-EDA = {"20_2": ("20_2 (%)", 100), "30_2": ("30_2 (%)", 100), "30_3": ("30_3 (%)", 100), "60_4": ("60_4 (%)", 100),
-       "KKB": ("KKB skoru", 1), "MM": ("MM skoru (%)", 100), "PD": ("Kalibre PD (%)", 100), "LIMIT": ("Ortalama limit ($)", 1)}
-kor = ol[list(EDA)].corrwith(ol.Y)                                                    # aylık, 59 olgun kohort
-c = d.groupby(d.AY.dt.asfreq("Q"))[["Y"] + list(EDA)].agg(lambda s: s.mean() if s.notna().sum() >= 2 else np.nan)
-z = (c - c.mean()) / c.std()                                                          # tek eksen için standartlaştırılmış
+## 3. Bölme ve walk-forward
+Her tahmin, o tarihte gerçekten bilinen veriyle yapılır. Bilgi ayı *b* olan model kohorttan *b + 1* ay sonra tahmin verir; o anda 12 ayı dolmamış kohortlar eğitime giremez (boşluk = 11 − b kohort).
 
-fig, ax = plt.subplots(2, 4, figsize=(13, 5), sharex=True, sharey=True)
-for a, k in zip(ax.ravel(), EDA):
-    a.plot(range(len(z)), z.Y, color=GRI, lw=2, label="12M90")
-    a.plot(range(len(z)), z[k], color=MAVI if k in ONCUL else TURUNCU, lw=2, label="Metrik")
-    a.set_title(f"{EDA[k][0]} · kor. {tr(kor[k]).replace('-', '−') if kor[k] < 0 else '+' + tr(kor[k])}", loc="left")
-    a.set_xticks(range(0, len(z), 4), [p.year for p in z.index[::4]])
-ax[0, 0].legend(fontsize=8); fig.supylabel("Standartlaştırılmış seviye (z)", fontsize=9)
-fig.suptitle("Öncüller 12M90 ile birlikte hareket ediyor (çeyreklik ortalama; mavi = gecikme öncülü, turuncu = başvuru anı metriği)", x=0.01, ha="left", fontsize=10)
-plt.tight_layout(); plt.show()
 
-son = {k: c[k].last_valid_index() for k in EDA}
-tablo(pd.DataFrame({"Metrik": [EDA[k][0] for k in EDA], "12M90 ile korelasyon": kor.values,
-                    "2021-Ç1": [c[k].iloc[0] * EDA[k][1] for k in EDA], "Son çeyrek": [f"{son[k].year}-Ç{son[k].quarter}" for k in EDA],
-                    "Son değer": [c.loc[son[k], k] * EDA[k][1] for k in EDA],
-                    "Önceki zirve": [c[k][:son[k]].iloc[:-1].max() * EDA[k][1] for k in EDA]}).set_index("Metrik"))
+G, yG = d.iloc[:N_GEL], y[:N_GEL]                                                      # geliştirme kohortları
+bilgi_ayi = lambda kolonlar: max([int(k.split("_")[1]) for k in kolonlar if k[0].isdigit()], default=0)
+
+
+def foldlar(n_fold, n_test):
+    """Bilgi ayına göre fold'lar: eğitim, bloğun ilk kohortunun tahmin anında hedefi belli olan kohortlardır."""
+    bol = list(TimeSeriesSplit(n_splits=n_fold, test_size=n_test).split(yG))
+    return {b: [(e[e < v[0] - (11 - b)], v) for e, v in bol] for b in range(7)}
+
+
+F = foldlar(N_FOLD, N_TEST)
+tablo(pd.DataFrame([("Geliştirme", donem(range(N_GEL)), N_GEL), ("↳ Validasyon", donem(VAL), len(VAL)), ("OOT", donem(OOT), len(OOT)),
+                    ("Yeni", donem(YENI), len(YENI)), ("Tahmin", donem(TAHMIN), len(TAHMIN))], columns=["Bölge", "Kohortlar", "N"]).set_index("Bölge"))
+tablo(pd.DataFrame([{"Fold": j + 1, "Eğitim N": len(e), "Eğitim": donem(e), "Boşluk": v[0] - e[-1] - 1, "Validasyon": donem(v),
+                     "Tahmin anı": str(d.AY[v[0]] + 3)} for j, (e, v) in enumerate(F[2])]).set_index("Fold"))
+
+RENK = {"Eğitim": "#9dc8f7", "Boşluk": "#e6e6e6", "Validasyon": MAVI, "OOT": TURUNCU, "Yeni": YESIL, "Tahmin": "#666666"}
+satir = [(f"Fold {j + 1} · {len(e)}", [(0, len(e), "Eğitim"), (len(e), v[0] - len(e), "Boşluk"), (v[0], len(v), "Validasyon")]) for j, (e, v) in enumerate(F[2])]
+satir += [(f"OOT {d.AY[i]}", [(0, i - 9, "Eğitim"), (i - 9, 9, "Boşluk"), (i, 1, "OOT")]) for i in (OOT[0], OOT[-1])]
+satir += [("Üretim", [(0, N_EGT, "Eğitim"), (N_EGT, len(YENI), "Yeni"), (N_OLGUN, len(TAHMIN), "Tahmin")])]
+fig, ax = plt.subplots(figsize=(11, 2.9))
+for r, (ad, parca) in enumerate(satir):
+    for x0, gen, tur in parca:
+        ax.barh(r, gen, left=x0, height=0.62, color=RENK[tur], edgecolor="white", label=tur)
+ax.set_yticks(range(len(satir)), [s[0] for s in satir]); ax.invert_yaxis(); ax.grid(axis="y", visible=False)
+ax.set_xticks(range(0, len(d), 12), d.AY.dt.year[::12])
+el, et = ax.get_legend_handles_labels(); tek = dict(zip(et, el))
+ax.legend(tek.values(), tek.keys(), ncol=6, loc="upper center", bbox_to_anchor=(0.5, -0.12))
+ax.set_title("Walk-forward (2. ay modeli): eğitim – 9 kohort boşluk – test", loc="left"); plt.show()
