@@ -1,10 +1,32 @@
-PERF, FORMULLER, CVO = {}, {}, {}
-for ad, model in MODELLER.items():
-    (cvw, kotu), PERF[ad] = performans(model, *CV_DUZEN[ad]); FORMULLER[ad] = formul(model, E57)
-    sabit, kt = FORMULLER[ad]; nf, nt = CV_DUZEN[ad]
-    print(f"\n{ad} · {nf} × {nt} CV {tr(cvw)} · en kötü {tr(kotu)}")
-    print("90+ =", tr(sabit, 4), " ".join(f"{'+' if b > 0 else '−'} {tr(abs(b), 3 if abs(b) > 0.01 else 7)} · {k}" for k, b in kt["Katsayı"].items()))
-    tablo(kt, f={"Katsayı": lambda v: tr(v, 3 if abs(v) > 0.01 else 7), "1 std": lambda v: tr(v, 3 if v < 1 else 1),
-                 "Etki (puan)": lambda v: f"{v:+.2f}".replace(".", ","), "HAC p": lambda v: "< 0,001" if v < 0.001 else tr(v, 3)})
-    tablo(PERF[ad].rename(index=lambda b: f"{b} ({PERF[ad].N[b]})").drop(columns="N"), f={"Sapma": lambda v: f"{v:+.2f}".replace(".", ",").replace("-", "−")})
-    CVO[ad] = (cvw, kotu)
+## 7. Tahminler
+Modeller 57 kohortla (2021-01 – 2025-09) yeniden eğitilir ve sonraki 12 kohortu tahmin eder. **Düzeltme** = modelin OOT'deki ortalama fazlası; ham tahminden düşülür. 202510–11 uyumu bağımsız test değildir: düzeltme, o gün bilinmeyen sonuçları kullanır.
+
+
+GELECEK = list(YENI) + list(TAHMIN)
+WF = {ad: wf(m, range(VAL[0] - 1, N_EGT)) for ad, m in MODELLER.items()}                # 2023-01'den itibaren walk-forward
+DUZELTME = {ad: (wf(m, OOT) - y[list(OOT)]).mean() for ad, m in MODELLER.items()}
+HAMT = {ad: tahmin(m, E57, d.iloc[GELECEK]) for ad, m in MODELLER.items()}
+KISA = {"Champion": "Champion", "Challenger": "Challenger", "Champion (farklı validasyon)": "Farklı val."}
+
+t = {}
+for ad in MODELLER:
+    t[f"{KISA[ad]} · ham"] = HAMT[ad] * 100
+    t[f"{KISA[ad]} · düz. ({tr(-DUZELTME[ad] * 100).replace('-', '−')})"] = (HAMT[ad] - DUZELTME[ad]) * 100
+t["Gerçekleşen"] = y[GELECEK] * 100
+TAHMIN_TABLO = pd.DataFrame(t, index=d.DONEM[GELECEK].rename("Kohort (%)")).T
+tablo(TAHMIN_TABLO)
+tablo(pd.DataFrame({"30_2 (%)": [tr(v * 100) for v in d["30_2"][GELECEK]], "20_2 (%)": [tr(v * 100) for v in d["20_2"][GELECEK]],
+                    "KKB skoru": [tr(v, 0) for v in d.KKB[GELECEK]]}, index=d.DONEM[GELECEK].rename("Girdiler")).T)
+
+zaman = d.AY.dt.to_timestamp(); gecmis = range(VAL[0] - 1, N_EGT)
+fig, ax = plt.subplots(1, 3, figsize=(14, 3.8), sharey=True)
+for a, ad in zip(ax, MODELLER):
+    a.axvspan(zaman[OOT[0]], zaman[OOT[-1]], color="#efefef", lw=0); a.axvline(zaman[N_EGT], color=GRI, lw=1)
+    a.plot(zaman[:N_OLGUN][VAL[0] - 1:], y[VAL[0] - 1:N_OLGUN] * 100, color=MUREKKEP, lw=2, label="Gerçekleşen")
+    a.plot(zaman[list(gecmis)], WF[ad] * 100, color=RENKLER[ad], lw=2, label="Walk-forward tahmin")
+    a.plot(zaman[GELECEK], HAMT[ad] * 100, color=RENKLER[ad], lw=1.5, ls="--", label="Ham tahmin")
+    a.plot(zaman[GELECEK], (HAMT[ad] - DUZELTME[ad]) * 100, color=RENKLER[ad], lw=2, marker="o", ms=3.5, label="Düzeltilmiş tahmin")
+    a.set_title(f"{ad} · düzeltme {tr(-DUZELTME[ad] * 100).replace('-', '−')} puan", loc="left")
+    a.text(zaman[OOT[0]], 3.05, " OOT", fontsize=8, color="#666666"); a.text(zaman[N_EGT], 3.05, " TAHMİN", fontsize=8, color="#666666")
+    a.xaxis.set_major_locator(mdates.YearLocator()); a.xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
+ax[0].set_ylabel("12M90 (%)"); ax[0].legend(fontsize=8, loc="upper left", bbox_to_anchor=(0, 0.93)); plt.tight_layout(); plt.show()
