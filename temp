@@ -1,32 +1,64 @@
-## 7. Tahminler
-Modeller 57 kohortla (2021-01 – 2025-09) yeniden eğitilir ve sonraki 12 kohortu tahmin eder. **Düzeltme** = modelin OOT'deki ortalama fazlası; ham tahminden düşülür. 202510–11 uyumu bağımsız test değildir: düzeltme, o gün bilinmeyen sonuçları kullanır.
+## 8. Sonuç
+Yön doğru yakalanıyor; seviye için izleme gerekli. Aynı 30_2 gecikmesi artık daha az 90+'ya dönüşüyor; modellerin son dönemde yüksek tahmin etmesinin kaynağı bu.
 
 
-GELECEK = list(YENI) + list(TAHMIN)
-WF = {ad: wf(m, range(VAL[0] - 1, N_EGT)) for ad, m in MODELLER.items()}                # 2023-01'den itibaren walk-forward
-DUZELTME = {ad: (wf(m, OOT) - y[list(OOT)]).mean() for ad, m in MODELLER.items()}
-HAMT = {ad: tahmin(m, E57, d.iloc[GELECEK]) for ad, m in MODELLER.items()}
-KISA = {"Champion": "Champion", "Challenger": "Challenger", "Champion (farklı validasyon)": "Farklı val."}
+yy = E57.groupby(E57.AY.dt.year.astype(str) + "-H" + ((E57.AY.dt.month > 6) + 1).astype(str))
+donusum = yy.Y.mean() / yy["30_2"].mean()
+fig, ax = plt.subplots(figsize=(8, 2.8))
+ax.bar_label(ax.bar(donusum.index, donusum, color=MAVI, width=0.7), [tr(v, 1) for v in donusum], padding=2)
+ax.set_ylim(0, 5.8); ax.grid(axis="x", visible=False); ax.set_title("12M90 / 30_2 dönüşümü, yarıyıl (57 kohort)", loc="left"); plt.show()
 
-t = {}
-for ad in MODELLER:
-    t[f"{KISA[ad]} · ham"] = HAMT[ad] * 100
-    t[f"{KISA[ad]} · düz. ({tr(-DUZELTME[ad] * 100).replace('-', '−')})"] = (HAMT[ad] - DUZELTME[ad]) * 100
-t["Gerçekleşen"] = y[GELECEK] * 100
-TAHMIN_TABLO = pd.DataFrame(t, index=d.DONEM[GELECEK].rename("Kohort (%)")).T
-tablo(TAHMIN_TABLO)
-tablo(pd.DataFrame({"30_2 (%)": [tr(v * 100) for v in d["30_2"][GELECEK]], "20_2 (%)": [tr(v * 100) for v in d["20_2"][GELECEK]],
-                    "KKB skoru": [tr(v, 0) for v in d.KKB[GELECEK]]}, index=d.DONEM[GELECEK].rename("Girdiler")).T)
+yeni = slice(0, len(YENI)); gy = y[list(YENI)]; hata = lambda p: abs(p - gy).sum() / gy.sum() * 100
+tablo(pd.DataFrame({ad: {"Yeni kohort hatası · ham (%)": hata(HAMT[ad][yeni]), "Yeni kohort hatası · düzeltilmiş (%)": hata(HAMT[ad][yeni] - DUZELTME[ad]),
+                         "202607–09 düzeltilmiş · en düşük (%)": (HAMT[ad][-3:] - DUZELTME[ad]).min() * 100,
+                         "202607–09 düzeltilmiş · en yüksek (%)": (HAMT[ad][-3:] - DUZELTME[ad]).max() * 100} for ad in MODELLER}))
+print(f"30_2: 202607–09 = %{tr(d['30_2'][TAHMIN[-3]] * 100)}–{tr(d['30_2'][TAHMIN[-1]] * 100)}; eğitimde görülen en yüksek = %{tr(E57['30_2'].max() * 100)}")
 
-zaman = d.AY.dt.to_timestamp(); gecmis = range(VAL[0] - 1, N_EGT)
-fig, ax = plt.subplots(1, 3, figsize=(14, 3.8), sharey=True)
-for a, ad in zip(ax, MODELLER):
-    a.axvspan(zaman[OOT[0]], zaman[OOT[-1]], color="#efefef", lw=0); a.axvline(zaman[N_EGT], color=GRI, lw=1)
-    a.plot(zaman[:N_OLGUN][VAL[0] - 1:], y[VAL[0] - 1:N_OLGUN] * 100, color=MUREKKEP, lw=2, label="Gerçekleşen")
-    a.plot(zaman[list(gecmis)], WF[ad] * 100, color=RENKLER[ad], lw=2, label="Walk-forward tahmin")
-    a.plot(zaman[GELECEK], HAMT[ad] * 100, color=RENKLER[ad], lw=1.5, ls="--", label="Ham tahmin")
-    a.plot(zaman[GELECEK], (HAMT[ad] - DUZELTME[ad]) * 100, color=RENKLER[ad], lw=2, marker="o", ms=3.5, label="Düzeltilmiş tahmin")
-    a.set_title(f"{ad} · düzeltme {tr(-DUZELTME[ad] * 100).replace('-', '−')} puan", loc="left")
-    a.text(zaman[OOT[0]], 3.05, " OOT", fontsize=8, color="#666666"); a.text(zaman[N_EGT], 3.05, " TAHMİN", fontsize=8, color="#666666")
-    a.xaxis.set_major_locator(mdates.YearLocator()); a.xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
-ax[0].set_ylabel("12M90 (%)"); ax[0].legend(fontsize=8, loc="upper left", bbox_to_anchor=(0, 0.93)); plt.tight_layout(); plt.show()
+
+
+
+## 9. Sunumla karşılaştırma
+Sunumdaki rakamlar ile bu defterin ürettiği değerler. Fark varsa satır ✗ ile işaretlenir.
+
+**Bilinen tek fark:** sunumda challenger'ın 20_2 katsayısı için HAC p 0,055 yazıyor. O değer regresyonun sabit teriminin p değeridir; 20_2'nin p değeri < 0,001'dir. Doğrusu bu defterdeki değerdir.
+
+
+
+C, CH, FV = MODELLER
+W = lambda ad: tuple(PERF[ad].WMAPE)
+kontrol = [
+    ("Girdi seti", "1.888", [len(SETLER)]), ("Model değerlendirmesi", "76.668", [huni.iloc[0]]), ("Geçerli", "5.682", [huni.iloc[1]]),
+    ("Seçilebilir", "5.661", [huni.iloc[2]]), ("Kısa liste", "198", [huni.iloc[3]]), ("HAC anlamlı", "91", [huni.iloc[4]]), ("1-SE bandı", "26", [huni.iloc[5]]),
+    ("Izgara 2. ay · 6. ay en iyi CV WMAPE", "7,32 · 7,27", eniyi["BILGI_AY"].CV_WMAPE[[2, 6]]),
+    ("Takvim: yok · mevsim · trend · ikisi", "7,27 · 7,63 · 13,99 · 9,26", eniyi["TAKVIM"].CV_WMAPE),
+    ("Geçmiş ortalama: yok · 3 · 6", "7,46 · 7,70 · 7,27", eniyi["ORTALAMA"].CV_WMAPE),
+    ("Aile: Ridge · Linear · GBoost · ExtraTrees", "7,27 · 7,38 · 17,77 · 21,37", eniyi["MODEL"].CV_WMAPE[["Ridge", "Linear", "GBoost", "ExtraTrees"]]),
+    ("Champion CV · en kötü fold", "8,49 · 13,17", CVO[C]), ("Challenger CV · en kötü fold", "8,51 · 18,10", CVO[CH]),
+    ("Farklı val. CV · en kötü fold", "8,13 · 16,22", CVO[FV]),
+    ("Champion WMAPE: eğitim · val. · OOT", "8,82 · 8,55 · 15,71", W(C)), ("Challenger WMAPE: eğitim · val. · OOT", "8,95 · 8,39 · 11,34", W(CH)),
+    ("Farklı val. WMAPE: eğitim · val. · OOT", "8,44 · 8,03 · 13,70", W(FV)),
+    ("Naif (champion): eğitim · val. · OOT", "28,57 · 39,39 · 16,96", PERF[C].Naif),
+    ("OOT sapma (3 model)", "0,26 · 0,19 · 0,23", [PERF[m].Sapma["OOT"] for m in MODELLER]),
+    ("OOT korelasyon (3 model)", "0,89 · 0,78 · 0,87", [PERF[m]["Kor."]["OOT"] for m in MODELLER]),
+    ("Champion: sabit · 30_2 · KKB", "0,0572 · 2,991 · -0,0000378", [FORMULLER[C][0], *FORMULLER[C][1]["Katsayı"]]),
+    ("Challenger: sabit · 30_2 · 20_2 · KKB", "0,0510 · 1,405 · 0,719 · -0,0000340", [FORMULLER[CH][0], *FORMULLER[CH][1]["Katsayı"]]),
+    ("Farklı val.: sabit · 30_2 · KKB", "0,0596 · 2,811 · -0,0000390", [FORMULLER[FV][0], *FORMULLER[FV][1]["Katsayı"]]),
+    ("1 std: 30_2 · 20_2 · KKB", "0,121 · 0,250 · 38,2", FORMULLER[CH][1]["1 std"]),
+    ("Etki (champion · challenger)", "0,36 · -0,14 · 0,17 · 0,18 · -0,13", [*FORMULLER[C][1]["Etki (puan)"], *FORMULLER[CH][1]["Etki (puan)"]]),
+    ("Challenger HAC p: 30_2 · 20_2 · KKB", "0,000 · 0,055 · 0,042", FORMULLER[CH][1]["HAC p"]),
+    ("Champion ham tahmin (12 kohort)", "2,01 · 1,93 · 2,01 · 1,96 · 1,58 · 1,50 · 1,77 · 1,92 · 2,05 · 2,66 · 3,05 · 3,03", HAMT[C] * 100),
+    ("Challenger ham tahmin (12 kohort)", "1,94 · 1,87 · 1,92 · 1,87 · 1,47 · 1,50 · 1,71 · 1,82 · 2,03 · 2,66 · 2,98 · 2,92", HAMT[CH] * 100),
+    ("Farklı val. ham tahmin (12 kohort)", "1,99 · 1,92 · 1,99 · 1,94 · 1,57 · 1,50 · 1,75 · 1,91 · 2,03 · 2,60 · 2,97 · 2,95", HAMT[FV] * 100),
+    ("Düzeltme (3 model)", "0,26 · 0,19 · 0,23", [DUZELTME[m] * 100 for m in MODELLER]),
+    ("Gerçekleşen 202510 · 202511", "1,69 · 1,71", gy * 100),
+    ("Yeni kohort hatası: challenger düz. · ham, champion düz. · ham", "2,7 · 11,9 · 3,1 · 16,1",
+     [hata(HAMT[CH][yeni] - DUZELTME[CH]), hata(HAMT[CH][yeni]), hata(HAMT[C][yeni] - DUZELTME[C]), hata(HAMT[C][yeni])]),
+    ("12M90 / 30_2 dönüşümü 2021-H1 · 2025-H2", "4,9 · 3,8", donusum.iloc[[0, -1]]),
+    ("12M90 çeyreklik: 2021-Ç1 · 2023-Ç3 · 2025-Ç4", "1,79 · 2,23 · 1,70", q.Y.iloc[[0, 10, 19]] * 100),
+    ("12M90 yıllık ortalama 2021–2025", "1,35 · 0,76 · 1,80 · 1,85 · 1,61", yil["Ort. 12M90 (%)"]),
+    ("Korelasyon: 20_2 · 30_2 · 30_3 · 60_4 · KKB · MM · PD · limit", "0,91 · 0,90 · 0,91 · 0,86 · -0,73 · 0,51 · -0,25 · 0,70", kor),
+]
+ond = lambda m: len(m.split(",")[1]) if "," in m else 0                                # sunumdaki ondalık hane sayısı
+esle = [(ad, sunum, " · ".join(tr(float(v), ond(m)) for v, m in zip(deger, sunum.split(" · ")))) for ad, sunum, deger in kontrol]
+tablo(pd.DataFrame([{"Gösterge": ad, "Sunum": sunum, "Defter": defter, "Uyum": "✓" if sunum == defter else "✗"} for ad, sunum, defter in esle]).set_index("Gösterge"))
+print(f"Uyumlu: {sum(a == b for _, a, b in esle)} / {len(esle)}")    
