@@ -1,44 +1,64 @@
-## 5. Model seçimi
-Huni: geçerlilik testi → seçilebilirlik (trend yok, formülü yazılabilir) → en iyi 1.000 CV'den tekil kısa liste → tüm katsayılar anlamlı (HAC p ≤ 0,10) → 1-SE bandı (en iyi CV + fold std / √fold) → bandın en sadesi (az girdi, erken bilgi ayı, basit aile, iyi skor).
+F73 = foldlar(7, 3)
+champ73, huni73, _ = sec(ara(F73), 7)
+print(f"7 × 3 seçimi: {champ73.GIRDILER} | {champ73.MODEL} {champ73.PARAMS} | {champ73.BILGI_AY}. ay")
 
-AILE_SIRA = {"Linear": 0, "Ridge": 1, "Ridge*": 1, "Lasso": 2, "Lasso*": 2, "ElasticNet": 3, "ElasticNet*": 3, "Huber": 4}
-
-
-def hac_p(kolonlar, veri):
-    """Newey-West (HAC) standart hatalı OLS p değerleri: otokorelasyona dayanıklı anlamlılık testi."""
-    v = veri.dropna(subset=list(kolonlar)); gecikme = int(np.ceil(4 * (len(v) / 100) ** (2 / 9)))
-    X = sm.add_constant(v[list(kolonlar)].to_numpy())
-    return sm.OLS(v.Y.to_numpy(), X).fit(cov_type="HAC", cov_kwds={"maxlags": gecikme}).pvalues[1:]
-
-
-def sec(grid, n_fold):
-    aday = grid[grid.GECERLI & grid.SECILEBILIR]
-    kisa = aday.nsmallest(1000, "CV_WMAPE").drop_duplicates(["KOLONLAR", "MODEL"]).copy()
-    p = {k: hac_p(k, G).max() for k in set(kisa.KOLONLAR)}
-    kisa["HAC_P"] = [p[k] for k in kisa.KOLONLAR]
-    anlamli = kisa[kisa.HAC_P <= 0.10]
-    ilk = anlamli.nsmallest(1, "CV_WMAPE").iloc[0]
-    esik = ilk.CV_WMAPE + ilk.FOLD_STD / np.sqrt(n_fold)
-    band = anlamli[anlamli.CV_WMAPE <= esik].assign(AILE_SIRA=lambda t: t.MODEL.map(AILE_SIRA)).sort_values(["K", "BILGI_AY", "AILE_SIRA", "SKOR"])
-    huni = pd.Series({"Model değerlendirmesi": len(grid), "Geçerlilik testini geçti": grid.GECERLI.sum(),
-                      "Seçilebilir: trend yok, formülü yazılabilir": len(aday), "Kısa liste: en iyi 1.000 CV, tekil": len(kisa),
-                      "Tüm katsayılar anlamlı (HAC p ≤ 0,10)": len(anlamli), f"1-SE bandında: CV ≤ {tr(esik)}": len(band),
-                      "Champion: bandın en sadesi": 1}, name="Adet")
-    return band.iloc[0], huni, band
+RIDGE = Ridge(alpha=10 ** 0.5)
+MODELLER = {"Champion": [(list(champ.KOLONLAR), tahminci(champ.MODEL, champ.PARAMS))],
+            "Challenger": [(["30_2", "KKB"], RIDGE), (["20_2", "KKB"], RIDGE)],
+            "Champion (farklı validasyon)": [(list(champ73.KOLONLAR), tahminci(champ73.MODEL, champ73.PARAMS))]}
+CV_DUZEN = {"Champion": (5, 4), "Challenger": (5, 4), "Champion (farklı validasyon)": (7, 3)}
+RENKLER = dict(zip(MODELLER, [MAVI, TURUNCU, YESIL]))
+E57 = d.iloc[:N_EGT]                                                                   # üretim eğitimi: 57 kohort
 
 
-champ, huni, band = sec(grid, N_FOLD)
-tablo(huni.to_frame())
+def tahmin(model, egitim, hedef):
+    """Model = [(kolonlar, tahminci), ...]; birden çok bileşen varsa tahminlerin ortalaması alınır."""
+    return np.mean([make_pipeline(StandardScaler(), clone(t)).fit(egitim[k], egitim.Y).predict(hedef[k]) for k, t in model], axis=0)
 
-fig, ax = plt.subplots(figsize=(8, 2.6))
-ax.bar_label(ax.barh(huni.index[::-1], huni[::-1], color=MAVI, height=0.62), [tr(v, 0) for v in huni[::-1]], padding=3)
-ax.set_xscale("log"); ax.set_xlim(0.8, 6e5); ax.grid(axis="y", visible=False); ax.set_title("Seçim hunisi (logaritmik eksen)", loc="left"); plt.show()
 
-tablo(pd.DataFrame({"Neye bakar?": ["Ortalama hata", "En zayıf dönemin hatası", "Hep yüksek / hep düşük mü", "Yeni veride bozulma", "Mantıksız tahmin sayısı"],
-                    "Sınır": ["≤ 0,50 × naif", "≤ 0,75 × naif", "≤ 0,35 × naif", "≤ 2 × eğitim", "0"],
-                    "Naif": [champ.NAIF_CV, champ.NAIF_EN_KOTU, champ.NAIF_SAPMA * 100, np.nan, np.nan],
-                    "Sınır değeri": [0.50 * champ.NAIF_CV, 0.75 * champ.NAIF_EN_KOTU, 0.35 * champ.NAIF_SAPMA * 100, 2, 0],
-                    "Champion": [champ.CV_WMAPE, champ.EN_KOTU, champ.FOLD_SAPMA * 100, champ.OVERFIT, champ.ARALIK_DISI]},
-                   index=pd.Index(["CV WMAPE", "En kötü fold", "Fold sapması (puan)", "Aşırı uyum", "Aralık dışı"], name="Metrik")))
-print(f"Champion: {champ.GIRDILER} | {champ.MODEL} | {champ.BILGI_AY}. ay | CV WMAPE {tr(champ.CV_WMAPE)} | en kötü fold {tr(champ.EN_KOTU)}")
-print("Sıralama ağırlıkları:", " · ".join(f"{k} %{a * 100:.0f}" for k, a in AGIRLIK.items()))
+def wf(model, kohortlar, b=2):
+    """Walk-forward: her kohort, tahmin anında hedefi belli olan ilk i − (11 − b) kohortla eğitilen modelle tahmin edilir."""
+    return np.array([tahmin(model, d.iloc[:i - (11 - b)], d.iloc[[i]])[0] for i in kohortlar])
+
+
+def olcum(p, g, naif):
+    return {"N": len(g), "WMAPE": abs(p - g).sum() / g.sum() * 100, "Naif": abs(naif - g).sum() / g.sum() * 100,
+            "Sapma": round((p - g).mean() * 100, 6) + 0, "Kor.": np.corrcoef(p, g)[0, 1]}
+
+
+def performans(model, n_fold, n_test):
+    """Blok CV özeti + Eğitim / Validasyon / OOT tablosu. Naif = o gün bilinen kohortların ortalaması."""
+    val = range(N_GEL - n_fold * n_test, N_GEL); eg = d.iloc[:val[0] - 9]; naif = lambda K: np.array([y[:i - 9].mean() for i in K])
+    blok = [np.arange(val[0] + j * n_test, val[0] + (j + 1) * n_test) for j in range(n_fold)]
+    hata = [abs(tahmin(model, d.iloc[:b[0] - 9], d.iloc[b]) - y[b]) for b in blok]
+    cv_ozet = (sum(h.sum() for h in hata) / y[list(val)].sum() * 100, max(h.sum() / y[b].sum() * 100 for h, b in zip(hata, blok)))
+    t = pd.DataFrame({"Eğitim": olcum(tahmin(model, eg, eg), eg.Y.to_numpy(), eg.Y.mean()),
+                      "Validasyon": olcum(wf(model, val), y[list(val)], naif(val)), "OOT": olcum(wf(model, OOT), y[list(OOT)], naif(OOT))}).T
+    return cv_ozet, t.astype({"N": int})
+
+
+def formul(model, veri):
+    """Ham birimdeki sabit ve katsayılar (bileşen ortalaması), 1 std, 1 std'lik artışın etkisi ve HAC p."""
+    sabit, kat, p = 0.0, {}, {}
+    for k, t in model:
+        m = make_pipeline(StandardScaler(), clone(t)).fit(veri[k], veri.Y); b = m[-1].coef_ / m[0].scale_
+        sabit += (m[-1].intercept_ - b @ m[0].mean_) / len(model)
+        for ad, bi, pi in zip(k, b, hac_p(k, veri)):
+            kat[ad] = kat.get(ad, 0) + bi / len(model); p[ad] = max(p.get(ad, 0), pi)
+    kat = {k: kat[k] for k in sorted(kat, key=lambda k: k not in ONCUL)}                 # öncüller önce
+    t = pd.DataFrame({"Katsayı": kat, "1 std": veri[list(kat)].std(ddof=0), "HAC p": p}).loc[list(kat)]
+    t["Etki (puan)"] = t["Katsayı"] * t["1 std"] * 100
+    t["1 std"] *= np.where(t.index.isin(ONCUL), 100, 1)                                # öncüller yüzde olarak gösterilir
+    return sabit, t[["Katsayı", "1 std", "Etki (puan)", "HAC p"]]
+
+
+PERF, FORMULLER, CVO = {}, {}, {}
+for ad, model in MODELLER.items():
+    (cvw, kotu), PERF[ad] = performans(model, *CV_DUZEN[ad]); FORMULLER[ad] = formul(model, E57)
+    sabit, kt = FORMULLER[ad]; nf, nt = CV_DUZEN[ad]
+    print(f"\n{ad} · {nf} × {nt} CV {tr(cvw)} · en kötü {tr(kotu)}")
+    print("90+ =", tr(sabit, 4), " ".join(f"{'+' if b > 0 else '−'} {tr(abs(b), 3 if abs(b) > 0.01 else 7)} · {k}" for k, b in kt["Katsayı"].items()))
+    tablo(kt, f={"Katsayı": lambda v: tr(v, 3 if abs(v) > 0.01 else 7), "1 std": lambda v: tr(v, 3 if v < 1 else 1),
+                 "Etki (puan)": lambda v: f"{v:+.2f}".replace(".", ","), "HAC p": lambda v: "< 0,001" if v < 0.001 else tr(v, 3)})
+    tablo(PERF[ad].rename(index=lambda b: f"{b} ({PERF[ad].N[b]})").drop(columns="N"), f={"Sapma": lambda v: f"{v:+.2f}".replace(".", ",").replace("-", "−")})
+    CVO[ad] = (cvw, kotu)
