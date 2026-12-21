@@ -1,19 +1,37 @@
-# L12M90 Erken Uyarı Modeli · v21
+import warnings
+from itertools import combinations
 
-**Amaç:** Bireysel kredi kartı kohortunun 12 aylık tutarsal 90+ oranını (12M90), ilk aylardaki gecikme öncülleri ve başvuru anı metrikleriyle erkenden tahmin etmek.
+import matplotlib.dates as mdates
+import matplotlib.pyplot as plt
+import numpy as np
+import optuna
+import pandas as pd
+import statsmodels.api as sm
+from IPython.display import display
+from sklearn.base import clone
+from sklearn.ensemble import ExtraTreesRegressor, GradientBoostingRegressor
+from sklearn.linear_model import ElasticNet, HuberRegressor, Lasso, LinearRegression, Ridge, enet_path
+from sklearn.model_selection import TimeSeriesSplit
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVR
 
-Bu defter, *L12M90 Erken Uyarı Modeli* sunumunun (9 slayt) bütün rakamlarını tek akışta üretir:
+warnings.filterwarnings("ignore")
+optuna.logging.set_verbosity(optuna.logging.WARNING)
 
-| Bölüm | İçerik | Slayt |
-|---|---|---|
-| 1 | Ayarlar ve veri | 1 |
-| 2 | 12M90 tarihçesi ve öncüller | 2–3 |
-| 3 | Bölme ve walk-forward | 4 |
-| 4 | Aday havuzu ve model araması | 5 |
-| 5 | Model seçimi | 6 |
-| 6 | Champion, challenger ve farklı validasyon | 7 |
-| 7 | Tahminler | 8 |
-| 8 | Sonuç | 9 |
-| 9 | Sunumla karşılaştırma | – |
+DOSYA = "df_raw.xlsx"
+BILGI = pd.Period("2026-12", "M")          # verinin çekildiği ay: kohort + Y < BILGI ise X_Y penceresi dolmuştur
+GEL_SON, OOT_SON = 202409, 202509          # geliştirme ve OOT bölgelerinin son kohortu
+N_FOLD, N_TEST = 5, 4                      # walk-forward: 5 fold × 4 kohort
+ONCUL = ["20_2", "30_2", "30_3", "60_3", "30_4", "60_4", "30_5", "60_5", "30_6", "60_6"]
+BASVURU = ["KKB", "MM", "PD", "LIMIT"]
+HAM = ONCUL + BASVURU
+A_RIDGE, A_LASSO, L1 = np.logspace(-2, 2, 9)[::-1], np.logspace(-6, -2.5, 8)[::-1], [0.2, 0.5, 0.8]
+AGIRLIK = {"CV_WMAPE": 0.30, "EN_KOTU": 0.12, "FOLD_STD": 0.12, "OVERFIT": 0.15, "DELTA_MAE": 0.12, "FOLD_SAPMA": 0.19}
+FORMUL = ["Linear", "Ridge", "Lasso", "ElasticNet", "Ridge*", "Lasso*", "ElasticNet*", "Huber"]   # formülü yazılabilen aileler
 
-Oranlar veride kesir olarak durur (0,0163 = %1,63); tablolarda yüzde gösterilir.
+MAVI, TURUNCU, YESIL, MUREKKEP, GRI = "#257de0", "#f47230", "#00b894", "#191919", "#9c9c9c"
+plt.rcParams.update({"figure.dpi": 110, "font.size": 9, "axes.titlesize": 10, "axes.titleweight": "bold", "axes.spines.top": False,
+                     "axes.spines.right": False, "axes.grid": True, "grid.alpha": 0.25, "legend.frameon": False})
+tr = lambda v, n=2: f"{v:,.{n}f}".replace(",", "X").replace(".", ",").replace("X", ".")          # 1234.5 → 1.234,50
+tablo = lambda t, n=2, f=None: display(t.style.format(f, precision=n, decimal=",", thousands=".", na_rep="–"))
