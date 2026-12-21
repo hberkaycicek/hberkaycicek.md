@@ -1,33 +1,118 @@
-## 3. Bölme ve walk-forward
-Her tahmin, o tarihte gerçekten bilinen veriyle yapılır. Bilgi ayı *b* olan model kohorttan *b + 1* ay sonra tahmin verir; o anda 12 ayı dolmamış kohortlar eğitime giremez (boşluk = 11 − b kohort).
+## 4. Aday havuzu ve model araması
+Girdi seti = 1–2 ham girdi (aynı aydan tek öncül) + en fazla 1 geçmiş ortalama + takvim varyantı. Her set 42 doğrusal modelle (OLS, Ridge 9 α, Lasso 8 α, ElasticNet 3 L1 × 8 α) walk-forward ölçülür; Optuna 60 denemeyle ağaç ve diğer aileleri ekler.
+
+temel = [k for n in (1, 2) for k in combinations(HAM, n) if not (n == 2 and k[1] in ONCUL and k[0][-1] == k[1][-1])]
+TAKVIM = [(), ("SIN", "COS"), ("TREND",), ("TREND", "SIN", "COS")]
+SETLER = [t + o + s for t in temel for o in [()] + [(f"{k}_ORT{n}",) for k in t for n in (3, 6)] for s in TAKVIM]
+ETIKET = ([("Linear", None)] + [("Ridge", {"alpha": a}) for a in A_RIDGE] + [("Lasso", {"alpha": a}) for a in A_LASSO]
+          + [("ElasticNet", {"alpha": a, "l1": l}) for l in L1 for a in A_LASSO])
+print(f"Girdi seti: {tr(len(SETLER), 0)} | bilgi ayı dağılımı: {pd.Series(SETLER).map(bilgi_ayi).value_counts().sort_index().to_dict()}")
 
 
-G, yG = d.iloc[:N_GEL], y[:N_GEL]                                                      # geliştirme kohortları
-bilgi_ayi = lambda kolonlar: max([int(k.split("_")[1]) for k in kolonlar if k[0].isdigit()], default=0)
+def dogrusal_yol(Xe, ye, Xv):
+    """Bir fold'da 42 doğrusal modelin validasyon ve eğitim tahminleri (standartlaştırılmış X, ortalanmış y)."""
+    olcek = StandardScaler().fit(Xe)
+    Xs, Xv, ym = olcek.transform(Xe), olcek.transform(Xv), ye.mean()
+    yc, Xf = ye - ym, np.asfortranarray(Xs)
+    U, s, Vt = np.linalg.svd(Xs, full_matrices=False)
+    B = [np.linalg.lstsq(Xs, yc, rcond=None)[0]] + [Vt.T @ (s / (s ** 2 + a) * (U.T @ yc)) for a in A_RIDGE]
+    for l1 in [1.0] + L1:
+        B += list(enet_path(Xf, yc, l1_ratio=l1, alphas=A_LASSO, max_iter=100000, tol=1e-8, check_input=False,
+                            precompute=Xf.T @ Xf, Xy=Xf.T @ yc)[1].T)
+    B = np.array(B).T
+    return Xv @ B + ym, Xs @ B + ym
 
 
-def foldlar(n_fold, n_test):
-    """Bilgi ayına göre fold'lar: eğitim, bloğun ilk kohortunun tahmin anında hedefi belli olan kohortlardır."""
-    bol = list(TimeSeriesSplit(n_splits=n_fold, test_size=n_test).split(yG))
-    return {b: [(e[e < v[0] - (11 - b)], v) for e, v in bol] for b in range(7)}
+def metrik(kayit):
+    """kayit: fold başına (eğitim, validasyon, P_val, P_eğitim); P'nin her kolonu bir modeldir."""
+    fw = np.array([abs(P - yG[v, None]).sum(0) / yG[v].sum() * 100 for e, v, P, Q in kayit])       # fold WMAPE
+    fe = np.array([abs(Q - yG[e, None]).sum(0) / yG[e].sum() * 100 for e, v, P, Q in kayit])       # eğitim WMAPE
+    E, Y = np.vstack([P - yG[v, None] for e, v, P, Q in kayit]), np.concatenate([yG[v] for e, v, P, Q in kayit])
+    dT, dG = np.vstack([np.diff(P, axis=0) for e, v, P, Q in kayit]), np.concatenate([np.diff(yG[v]) for e, v, P, Q in kayit])
+    return {"CV_WMAPE": abs(E).sum(0) / Y.sum() * 100, "CV_MAPE": (abs(E) / Y[:, None]).mean(0) * 100, "CV_SAPMA": E.mean(0),
+            "EN_KOTU": fw.max(0), "FOLD_STD": fw.std(0), "OVERFIT": np.median(fw / np.maximum(fe, 1e-12), axis=0),
+            "DELTA_MAE": abs(dT - dG[:, None]).mean(0),                                             # aylık değişimi kaçırma
+            "FOLD_SAPMA": abs(np.array([(P - yG[v, None]).mean(0) for e, v, P, Q in kayit])).mean(0),
+            "ARALIK_DISI": sum(((P < 0) | (P > 2 * yG[e].max())).sum(0) for e, v, P, Q in kayit)}
 
 
-F = foldlar(N_FOLD, N_TEST)
-tablo(pd.DataFrame([("Geliştirme", donem(range(N_GEL)), N_GEL), ("↳ Validasyon", donem(VAL), len(VAL)), ("OOT", donem(OOT), len(OOT)),
-                    ("Yeni", donem(YENI), len(YENI)), ("Tahmin", donem(TAHMIN), len(TAHMIN))], columns=["Bölge", "Kohortlar", "N"]).set_index("Bölge"))
-tablo(pd.DataFrame([{"Fold": j + 1, "Eğitim N": len(e), "Eğitim": donem(e), "Boşluk": v[0] - e[-1] - 1, "Validasyon": donem(v),
-                     "Tahmin anı": str(d.AY[v[0]] + 3)} for j, (e, v) in enumerate(F[2])]).set_index("Fold"))
+def cv(kolonlar, F, model=None):
+    """Walk-forward CV. model verilmezse 42 doğrusal model birlikte ölçülür; son kolon her zaman naif tahmindir."""
+    X = G[list(kolonlar)].to_numpy(); dolu = ~np.isnan(X).any(1); kayit = []
+    for e, v in F[bilgi_ayi(kolonlar)]:
+        e = e[dolu[e]]
+        if len(e) < 9:
+            return None                                                                             # eğitim yetersiz
+        if model is None:
+            P, Q = dogrusal_yol(X[e], yG[e], X[v])
+        else:
+            m = make_pipeline(StandardScaler(), clone(model)).fit(X[e], yG[e]); P, Q = m.predict(X[v])[:, None], m.predict(X[e])[:, None]
+        kayit.append((e, v, np.c_[P, np.full(len(v), yG[e].mean())], np.c_[Q, np.full(len(e), yG[e].mean())]))
+    return metrik(kayit)
 
-RENK = {"Eğitim": "#9dc8f7", "Boşluk": "#e6e6e6", "Validasyon": MAVI, "OOT": TURUNCU, "Yeni": YESIL, "Tahmin": "#666666"}
-satir = [(f"Fold {j + 1} · {len(e)}", [(0, len(e), "Eğitim"), (len(e), v[0] - len(e), "Boşluk"), (v[0], len(v), "Validasyon")]) for j, (e, v) in enumerate(F[2])]
-satir += [(f"OOT {d.AY[i]}", [(0, i - 9, "Eğitim"), (i - 9, 9, "Boşluk"), (i, 1, "OOT")]) for i in (OOT[0], OOT[-1])]
-satir += [("Üretim", [(0, N_EGT, "Eğitim"), (N_EGT, len(YENI), "Yeni"), (N_OLGUN, len(TAHMIN), "Tahmin")])]
-fig, ax = plt.subplots(figsize=(11, 2.9))
-for r, (ad, parca) in enumerate(satir):
-    for x0, gen, tur in parca:
-        ax.barh(r, gen, left=x0, height=0.62, color=RENK[tur], edgecolor="white", label=tur)
-ax.set_yticks(range(len(satir)), [s[0] for s in satir]); ax.invert_yaxis(); ax.grid(axis="y", visible=False)
-ax.set_xticks(range(0, len(d), 12), d.AY.dt.year[::12])
-el, et = ax.get_legend_handles_labels(); tek = dict(zip(et, el))
-ax.legend(tek.values(), tek.keys(), ncol=6, loc="upper center", bbox_to_anchor=(0.5, -0.12))
-ax.set_title("Walk-forward (2. ay modeli): eğitim – 9 kohort boşluk – test", loc="left"); plt.show()
+
+def satirlar(m, kolonlar, etiket):
+    n = len(etiket)
+    return pd.DataFrame({k: v[:n] for k, v in m.items()}).assign(
+        NAIF_CV=m["CV_WMAPE"][n], NAIF_EN_KOTU=m["EN_KOTU"][n], NAIF_SAPMA=m["FOLD_SAPMA"][n],
+        MODEL=[a for a, _ in etiket], PARAMS=[p for _, p in etiket], KOLONLAR=[tuple(kolonlar)] * n)
+
+
+def sirala(g):
+    """Girdi etiketleri + geçerlilik (5 şart) + bileşik skor (geçerliler içinde yüzdelik sıra × ağırlık)."""
+    k = g.KOLONLAR
+    g = g.assign(GIRDILER=k.map(lambda c: " + ".join(x for x in c if x not in ("SIN", "COS", "TREND"))), K=k.map(len), BILGI_AY=k.map(bilgi_ayi),
+                 TAKVIM=k.map(lambda c: {(0, 0): "Yok", (0, 1): "Mevsim", (1, 0): "Trend", (1, 1): "İkisi de"}[("TREND" in c, "SIN" in c)]),
+                 ORTALAMA=k.map(lambda c: next((x.split("_")[-1] for x in c if "_ORT" in x), "Yok")),
+                 SECILEBILIR=k.map(lambda c: "TREND" not in c) & g.MODEL.isin(FORMUL))
+    g["GECERLI"] = ((g.CV_WMAPE <= 0.50 * g.NAIF_CV) & (g.EN_KOTU <= 0.75 * g.NAIF_EN_KOTU) & (g.OVERFIT <= 2.0)
+                    & (g.FOLD_SAPMA <= 0.35 * g.NAIF_SAPMA) & (g.ARALIK_DISI == 0))
+    gec = g[g.GECERLI]
+    g["SKOR"] = sum(a * (gec[m].clip(lower=1) if m == "OVERFIT" else gec[m]).rank(pct=True) for m, a in AGIRLIK.items())
+    return g.sort_values(["GECERLI", "SKOR", "CV_WMAPE"], ascending=[False, True, True]).reset_index(drop=True)
+
+
+def tahminci(aile, p=None):
+    return {"Linear": lambda: LinearRegression(), "Ridge": lambda: Ridge(alpha=p["alpha"]), "Ridge*": lambda: Ridge(alpha=p["alpha"]),
+            "Lasso": lambda: Lasso(alpha=p["alpha"], max_iter=100000, tol=1e-8), "Lasso*": lambda: Lasso(alpha=p["alpha"], max_iter=100000),
+            "ElasticNet": lambda: ElasticNet(alpha=p["alpha"], l1_ratio=p["l1"], max_iter=100000, tol=1e-8),
+            "ElasticNet*": lambda: ElasticNet(alpha=p["alpha"], l1_ratio=p["l1"], max_iter=100000),
+            "Huber": lambda: HuberRegressor(epsilon=p["eps"], alpha=p["alpha"], max_iter=2000),
+            "SVR": lambda: SVR(kernel=p["kernel"], C=p["C"], epsilon=p["eps"]),
+            "ExtraTrees": lambda: ExtraTreesRegressor(n_estimators=300, max_depth=p["depth"], min_samples_leaf=p["leaf"], random_state=42),
+            "GBoost": lambda: GradientBoostingRegressor(n_estimators=p["n"], learning_rate=p["lr"], max_depth=p["depth"], random_state=42)}[aile]()
+
+
+def optuna_ara(grid, F, n=60):
+    """En iyi 20 geçerli girdi setinde doğrusal olmayan aileler ve sürekli alfa aralığı (iki amaç: CV WMAPE, değişim hatası)."""
+    setler, kayit = grid[grid.GECERLI & grid.SECILEBILIR].drop_duplicates("KOLONLAR").KOLONLAR.head(20).tolist(), []
+
+    def amac(t):
+        kolonlar, p = setler[t.suggest_int("set", 0, len(setler) - 1)], {}
+        aile = t.suggest_categorical("aile", ["Ridge*", "Lasso*", "ElasticNet*", "Huber", "SVR", "ExtraTrees", "GBoost"])
+        if aile in ("Ridge*", "Huber"): p["alpha"] = t.suggest_float(f"{aile}_alpha", 1e-3, 1e3, log=True)
+        if aile in ("Lasso*", "ElasticNet*"): p["alpha"] = t.suggest_float(f"{aile}_alpha", 1e-7, 1e-2, log=True)
+        if aile == "ElasticNet*": p["l1"] = t.suggest_float("l1", 0.05, 0.95)
+        if aile == "Huber": p["eps"] = t.suggest_float("h_eps", 1.1, 2.5)
+        if aile == "SVR": p.update(kernel=t.suggest_categorical("kernel", ["linear", "rbf"]), C=t.suggest_float("C", 1e-2, 1e2, log=True),
+                                   eps=t.suggest_float("svr_eps", 1e-5, 1e-3, log=True))
+        if aile == "ExtraTrees": p.update(depth=t.suggest_int("et_depth", 2, 4), leaf=t.suggest_int("leaf", 2, 6))
+        if aile == "GBoost": p.update(n=t.suggest_int("n", 50, 300), lr=t.suggest_float("lr", 0.01, 0.2, log=True), depth=t.suggest_int("gb_depth", 1, 3))
+        m = cv(kolonlar, F, tahminci(aile, p)); kayit.append(satirlar(m, kolonlar, [(aile, p)]))
+        return m["CV_WMAPE"][0], m["DELTA_MAE"][0]
+
+    optuna.create_study(directions=["minimize", "minimize"], sampler=optuna.samplers.TPESampler(seed=42)).optimize(amac, n_trials=n)
+    return pd.concat(kayit, ignore_index=True)
+
+
+def ara(F):
+    """Izgara araması + Optuna; sıralanmış değerlendirme tablosunu döndürür."""
+    izgara = pd.concat([satirlar(m, k, ETIKET) for k in SETLER if (m := cv(k, F)) is not None], ignore_index=True)
+    g0 = sirala(izgara)
+    grid = sirala(pd.concat([izgara, optuna_ara(g0, F)], ignore_index=True))
+    print(f"Izgara: {tr(len(izgara), 0)} değerlendirme ({tr(izgara.KOLONLAR.nunique(), 0)} set × 42 model), geçerli {tr(g0.GECERLI.sum(), 0)}"
+          f" | Optuna ile: {tr(len(grid), 0)} değerlendirme, geçerli {tr(grid.GECERLI.sum(), 0)}")
+    return grid
+
+
+grid = ara(F)
