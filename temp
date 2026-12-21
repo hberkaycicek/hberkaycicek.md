@@ -1,14 +1,44 @@
-PANEL = {"BILGI_AY": "Bilgi ayı", "TAKVIM": "Takvim etkisi", "ORTALAMA": "Geçmiş ortalama", "MODEL": "Model ailesi"}
-izgara = grid[grid.MODEL.isin(["Linear", "Ridge", "Lasso", "ElasticNet"])]                # yapı panelleri ızgaradan, aile paneli tüm denemelerden
-eniyi = {k: t.loc[t.groupby(k).CV_WMAPE.idxmin()].set_index(k)[["CV_WMAPE", "CV_MAPE"]].sort_values("CV_WMAPE")
-         for k in PANEL for t in [grid if k == "MODEL" else izgara]}
-eniyi["BILGI_AY"], eniyi["TAKVIM"] = eniyi["BILGI_AY"].sort_index(), eniyi["TAKVIM"].reindex(["Yok", "Mevsim", "Trend", "İkisi de"])
-eniyi["ORTALAMA"] = eniyi["ORTALAMA"].reindex(["Yok", "ORT3", "ORT6"])
+## 5. Model seçimi
+Huni: geçerlilik testi → seçilebilirlik (trend yok, formülü yazılabilir) → en iyi 1.000 CV'den tekil kısa liste → tüm katsayılar anlamlı (HAC p ≤ 0,10) → 1-SE bandı (en iyi CV + fold std / √fold) → bandın en sadesi (az girdi, erken bilgi ayı, basit aile, iyi skor).
 
-fig, ax = plt.subplots(1, 4, figsize=(13, 3.4))
-for a, k in zip(ax, PANEL):
-    t = eniyi[k][::-1]
-    a.bar_label(a.barh([f"{i}. ay" if k == "BILGI_AY" else str(i) for i in t.index], t.CV_WMAPE, color=MAVI, height=0.62),
-                [f"{tr(w)} · {tr(m)}" for w, m in zip(t.CV_WMAPE, t.CV_MAPE)], padding=3, fontsize=8)
-    a.set_title(PANEL[k], loc="left"); a.set_xlim(0, t.CV_WMAPE.max() * 1.55); a.grid(axis="y", visible=False)
-fig.suptitle("Grup başına en iyi CV hatası: WMAPE · MAPE (* = Optuna denemesi)", x=0.01, ha="left", fontsize=10); plt.tight_layout(); plt.show()
+AILE_SIRA = {"Linear": 0, "Ridge": 1, "Ridge*": 1, "Lasso": 2, "Lasso*": 2, "ElasticNet": 3, "ElasticNet*": 3, "Huber": 4}
+
+
+def hac_p(kolonlar, veri):
+    """Newey-West (HAC) standart hatalı OLS p değerleri: otokorelasyona dayanıklı anlamlılık testi."""
+    v = veri.dropna(subset=list(kolonlar)); gecikme = int(np.ceil(4 * (len(v) / 100) ** (2 / 9)))
+    X = sm.add_constant(v[list(kolonlar)].to_numpy())
+    return sm.OLS(v.Y.to_numpy(), X).fit(cov_type="HAC", cov_kwds={"maxlags": gecikme}).pvalues[1:]
+
+
+def sec(grid, n_fold):
+    aday = grid[grid.GECERLI & grid.SECILEBILIR]
+    kisa = aday.nsmallest(1000, "CV_WMAPE").drop_duplicates(["KOLONLAR", "MODEL"]).copy()
+    p = {k: hac_p(k, G).max() for k in set(kisa.KOLONLAR)}
+    kisa["HAC_P"] = [p[k] for k in kisa.KOLONLAR]
+    anlamli = kisa[kisa.HAC_P <= 0.10]
+    ilk = anlamli.nsmallest(1, "CV_WMAPE").iloc[0]
+    esik = ilk.CV_WMAPE + ilk.FOLD_STD / np.sqrt(n_fold)
+    band = anlamli[anlamli.CV_WMAPE <= esik].assign(AILE_SIRA=lambda t: t.MODEL.map(AILE_SIRA)).sort_values(["K", "BILGI_AY", "AILE_SIRA", "SKOR"])
+    huni = pd.Series({"Model değerlendirmesi": len(grid), "Geçerlilik testini geçti": grid.GECERLI.sum(),
+                      "Seçilebilir: trend yok, formülü yazılabilir": len(aday), "Kısa liste: en iyi 1.000 CV, tekil": len(kisa),
+                      "Tüm katsayılar anlamlı (HAC p ≤ 0,10)": len(anlamli), f"1-SE bandında: CV ≤ {tr(esik)}": len(band),
+                      "Champion: bandın en sadesi": 1}, name="Adet")
+    return band.iloc[0], huni, band
+
+
+champ, huni, band = sec(grid, N_FOLD)
+tablo(huni.to_frame())
+
+fig, ax = plt.subplots(figsize=(8, 2.6))
+ax.bar_label(ax.barh(huni.index[::-1], huni[::-1], color=MAVI, height=0.62), [tr(v, 0) for v in huni[::-1]], padding=3)
+ax.set_xscale("log"); ax.set_xlim(0.8, 6e5); ax.grid(axis="y", visible=False); ax.set_title("Seçim hunisi (logaritmik eksen)", loc="left"); plt.show()
+
+tablo(pd.DataFrame({"Neye bakar?": ["Ortalama hata", "En zayıf dönemin hatası", "Hep yüksek / hep düşük mü", "Yeni veride bozulma", "Mantıksız tahmin sayısı"],
+                    "Sınır": ["≤ 0,50 × naif", "≤ 0,75 × naif", "≤ 0,35 × naif", "≤ 2 × eğitim", "0"],
+                    "Naif": [champ.NAIF_CV, champ.NAIF_EN_KOTU, champ.NAIF_SAPMA * 100, np.nan, np.nan],
+                    "Sınır değeri": [0.50 * champ.NAIF_CV, 0.75 * champ.NAIF_EN_KOTU, 0.35 * champ.NAIF_SAPMA * 100, 2, 0],
+                    "Champion": [champ.CV_WMAPE, champ.EN_KOTU, champ.FOLD_SAPMA * 100, champ.OVERFIT, champ.ARALIK_DISI]},
+                   index=pd.Index(["CV WMAPE", "En kötü fold", "Fold sapması (puan)", "Aşırı uyum", "Aralık dışı"], name="Metrik")))
+print(f"Champion: {champ.GIRDILER} | {champ.MODEL} | {champ.BILGI_AY}. ay | CV WMAPE {tr(champ.CV_WMAPE)} | en kötü fold {tr(champ.EN_KOTU)}")
+print("Sıralama ağırlıkları:", " · ".join(f"{k} %{a * 100:.0f}" for k, a in AGIRLIK.items()))
