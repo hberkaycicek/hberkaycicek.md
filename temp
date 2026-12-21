@@ -1,37 +1,30 @@
-import warnings
-from itertools import combinations
+ham = pd.read_excel(DOSYA)
+ham = ham[ham.BASVURU_ADEDI >= 1000].reset_index(drop=True)            # son iki ay (202610–11) henüz dolmadı
+d = pd.DataFrame({
+    "DONEM": ham.DONEM, "AY": pd.to_datetime(ham.DONEM.astype(str), format="%Y%m").dt.to_period("M"),
+    "Y": ham.KK_TAKIP_90_12_TUTARSAL, **{k: ham[f"KK_TAKIP_{k}_TUTARSAL"] for k in ONCUL},
+    "KKB": ham.KKB_SKOR_O0120, "MM": ham.MM_SKOR, "PD": ham.KALIBRE_PD_AGIRLIKLI,
+    "LIMIT": ham.TOPLAM_ONAYLANAN_LIMIT_USD / ham.BASVURU_ADEDI,
+    "LIMIT_USD": ham.TOPLAM_ONAYLANAN_LIMIT_USD.astype(float), "BASVURU": ham.BASVURU_ADEDI})
 
-import matplotlib.dates as mdates
-import matplotlib.pyplot as plt
-import numpy as np
-import optuna
-import pandas as pd
-import statsmodels.api as sm
-from IPython.display import display
-from sklearn.base import clone
-from sklearn.ensemble import ExtraTreesRegressor, GradientBoostingRegressor
-from sklearn.linear_model import ElasticNet, HuberRegressor, Lasso, LinearRegression, Ridge, enet_path
-from sklearn.model_selection import TimeSeriesSplit
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
-from sklearn.svm import SVR
+for k, ay in [("Y", 12)] + [(k, int(k[-1])) for k in ONCUL]:           # penceresi dolmamış değerler boş bırakılır
+    d.loc[(d.AY + ay >= BILGI).to_numpy(), k] = np.nan
 
-warnings.filterwarnings("ignore")
-optuna.logging.set_verbosity(optuna.logging.WARNING)
+d["TREND"] = np.arange(len(d), dtype=float)
+d["SIN"], d["COS"] = np.sin(2 * np.pi * d.AY.dt.month / 12), np.cos(2 * np.pi * d.AY.dt.month / 12)
+for k in HAM:                                                          # önceki 3 / 6 kohortun limit ağırlıklı ortalaması
+    w = d.LIMIT_USD.where(d[k].notna())
+    for n in (3, 6):
+        d[f"{k}_ORT{n}"] = (d[k] * w).shift(1).rolling(n).sum() / w.shift(1).rolling(n).sum()
 
-DOSYA = "df_raw.xlsx"
-BILGI = pd.Period("2026-12", "M")          # verinin çekildiği ay: kohort + Y < BILGI ise X_Y penceresi dolmuştur
-GEL_SON, OOT_SON = 202409, 202509          # geliştirme ve OOT bölgelerinin son kohortu
-N_FOLD, N_TEST = 5, 4                      # walk-forward: 5 fold × 4 kohort
-ONCUL = ["20_2", "30_2", "30_3", "60_3", "30_4", "60_4", "30_5", "60_5", "30_6", "60_6"]
-BASVURU = ["KKB", "MM", "PD", "LIMIT"]
-HAM = ONCUL + BASVURU
-A_RIDGE, A_LASSO, L1 = np.logspace(-2, 2, 9)[::-1], np.logspace(-6, -2.5, 8)[::-1], [0.2, 0.5, 0.8]
-AGIRLIK = {"CV_WMAPE": 0.30, "EN_KOTU": 0.12, "FOLD_STD": 0.12, "OVERFIT": 0.15, "DELTA_MAE": 0.12, "FOLD_SAPMA": 0.19}
-FORMUL = ["Linear", "Ridge", "Lasso", "ElasticNet", "Ridge*", "Lasso*", "ElasticNet*", "Huber"]   # formülü yazılabilen aileler
+N_GEL, N_EGT, N_OLGUN = int((d.DONEM <= GEL_SON).sum()), int((d.DONEM <= OOT_SON).sum()), int(d.Y.notna().sum())
+VAL, OOT = range(N_GEL - N_FOLD * N_TEST, N_GEL), range(N_GEL, N_EGT)
+YENI, TAHMIN = range(N_EGT, N_OLGUN), range(N_OLGUN, len(d))
+y = d.Y.to_numpy()
+donem = lambda K: f"{d.AY[K[0]]} – {d.AY[K[-1]]}"
 
-MAVI, TURUNCU, YESIL, MUREKKEP, GRI = "#257de0", "#f47230", "#00b894", "#191919", "#9c9c9c"
-plt.rcParams.update({"figure.dpi": 110, "font.size": 9, "axes.titlesize": 10, "axes.titleweight": "bold", "axes.spines.top": False,
-                     "axes.spines.right": False, "axes.grid": True, "grid.alpha": 0.25, "legend.frameon": False})
-tr = lambda v, n=2: f"{v:,.{n}f}".replace(",", "X").replace(".", ",").replace("X", ".")          # 1234.5 → 1.234,50
-tablo = lambda t, n=2, f=None: display(t.style.format(f, precision=n, decimal=",", thousands=".", na_rep="–"))
+tablo(pd.DataFrame([
+    ("Hedef", "KK_TAKIP_90_12_TUTARSAL: ilk 12 ayda 90+ güne düşen limit payı"),
+    ("Aday girdiler", f"{len(ONCUL)} öncül + {len(BASVURU)} başvuru anı + {2 * len(HAM)} geçmiş ortalama + 3 takvim = {3 * len(HAM) + 3} kolon"),
+    ("Kohortlar", f"{donem(range(len(d)))} ({len(d)})"), ("Olgun (hedef belli)", N_OLGUN),
+    ("Tahmin edilecek", len(TAHMIN)), ("Bilgi ayı", str(BILGI))], columns=["", "Değer"]).set_index(""))
